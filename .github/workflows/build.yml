@@ -1,0 +1,174 @@
+name: Build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      linux:
+        type: boolean
+        default: true
+      windows:
+        type: boolean
+        default: true
+      macos:
+        type: boolean
+        default: false
+      android:
+        type: boolean
+        default: true
+      ios:
+        type: boolean
+        default: false
+      ios_runner:
+        type: choice
+        default: macos-15-intel
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-26
+          - macos-latest
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            name: linux
+            enabled: ${{ github.event_name == 'push' || inputs.linux }}
+          - os: windows-latest
+            name: windows
+            enabled: ${{ github.event_name == 'push' || inputs.windows }}
+          - os: macos-latest
+            name: macos
+            enabled: ${{ github.event_name == 'push' || inputs.macos }}
+    name: desktop (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Skip
+        if: ${{ !matrix.enabled }}
+        run: echo "not selected"
+
+      - uses: actions/checkout@v4
+        if: ${{ matrix.enabled }}
+
+      - name: System dependencies
+        if: ${{ matrix.enabled && matrix.name == 'linux' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - uses: pnpm/action-setup@v4
+        if: ${{ matrix.enabled }}
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        if: ${{ matrix.enabled }}
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        if: ${{ matrix.enabled }}
+      - name: Xcode version
+        if: ${{ matrix.enabled && matrix.name == 'macos' }}
+        run: echo "XCODE_VERSION=$(xcodebuild -version | head -1 | tr -cd '[:alnum:].')" >> "$GITHUB_ENV"
+      - uses: swatinem/rust-cache@v2
+        if: ${{ matrix.enabled }}
+        with:
+          workspaces: src-tauri
+          key: ${{ env.XCODE_VERSION }}
+
+      - run: pnpm install --frozen-lockfile
+        if: ${{ matrix.enabled }}
+      - run: pnpm tauri build
+        if: ${{ matrix.enabled }}
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ matrix.enabled }}
+        with:
+          name: zcashflow-${{ matrix.name }}
+          path: |
+            src-tauri/target/release/bundle/**/*.deb
+            src-tauri/target/release/bundle/**/*.rpm
+            src-tauri/target/release/bundle/**/*.AppImage
+            src-tauri/target/release/bundle/**/*-setup.exe
+            src-tauri/target/release/bundle/**/*.dmg
+          if-no-files-found: error
+
+  android:
+    if: ${{ github.event_name == 'push' || inputs.android }}
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk /opt/ghc /usr/local/.ghcup /usr/share/swift /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force > /dev/null
+          df -h /
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: pnpm install --frozen-lockfile
+      - name: Init Android project
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          pnpm tauri android init --ci
+          pnpm tauri icon src-tauri/icons/source/icon.png
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > src-tauri/gen/android/release.jks
+            printf 'keyAlias=zcashflow\npassword=%s\nstoreFile=release.jks\n' "$KEY_PASSWORD" > src-tauri/gen/android/keystore.properties
+          fi
+          pnpm android:setup
+      - name: Build APK
+        run: pnpm tauri android build --apk --target aarch64 --target armv7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zcashflow-android
+          path: src-tauri/gen/android/app/build/outputs/apk/**/release/*.apk
+          if-no-files-found: error
+
+  ios:
+    if: ${{ github.event_name == 'push' || inputs.ios }}
+    uses: ./.github/workflows/ios.yml
+    with:
+      runner: ${{ inputs.ios_runner || 'macos-15-intel' }}
+
+  release:
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    needs: [desktop, android, ios]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create draft source release without binary assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" --draft --title "ZCashflow ${V}" --notes-file release.txt
