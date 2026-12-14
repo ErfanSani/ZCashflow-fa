@@ -91,7 +91,7 @@ export function isPersian(locale: string = activeLocale()): boolean {
   return locale.startsWith("fa");
 }
 
-export function isRtl(lng: string = i18n.language): boolean {
+export function isRtl(_lng: string = i18n.language): boolean {
   return false;
 }
 
