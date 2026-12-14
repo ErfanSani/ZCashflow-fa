@@ -41,7 +41,7 @@ function initialLanguage(): LanguageCode {
 function applyDocumentLanguage(lng: string) {
   if (typeof document === "undefined") return;
   document.documentElement.lang = lng;
-  document.documentElement.dir = lng === "fa" ? "rtl" : "ltr";
+  document.documentElement.dir = "ltr";
 }
 
 i18n.use(initReactI18next).init({
@@ -92,7 +92,7 @@ export function isPersian(locale: string = activeLocale()): boolean {
 }
 
 export function isRtl(lng: string = i18n.language): boolean {
-  return lng === "fa";
+  return false;
 }
 
 export function displayName(row: { name: string; systemKey: string | null }): string {
